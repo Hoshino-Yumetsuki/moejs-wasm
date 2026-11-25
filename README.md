@@ -17,11 +17,11 @@ yarn format:check
 node examples/node.mjs
 ```
 
-`external/moejs` 是 Git submodule，当前固定到上游 [`b7f49c1`](https://github.com/MoeForge/moejs/commit/b7f49c1f7e502a593d65d4cd9ae3a0b2c3bda070)，Go 模块路径为 `github.com/MoeForge/moejs`。构建产物位于 `lib/`，发布包已包含这些产物，使用时无需安装 Go。
+`external/moejs` 是 Git submodule，当前固定到上游 [`b79dc58`](https://github.com/MoeForge/moejs/commit/b79dc587177d62a1cb36535bf01a72b38a4551c5)，Go 模块路径为 `github.com/MoeForge/moejs`。构建产物位于 `lib/`，发布包已包含这些产物，使用时无需安装 Go。
 
 请使用 `yarn build` 构建。该命令通过临时 Go overlay 和生成的注册表接入完整功能。
 
-本次同步引入 `moego v0.1.0-alpha.3` 依赖，并将端点间私有字节码格式升级为 v3，以适配上游的新指令编码和 `ForwardArguments` 字段；旧格式会被拒绝，部署时请一并更新 worker 与 WASM。
+此版本优化了 `Array.from(string)`：使用默认迭代器且不传映射函数时，按 Unicode 码点数分配结果数组，不再逐步扩容。JS API 和端点间的私有字节码格式（v3）均未变；旧格式仍会被拒绝，部署时请一并更新 worker 与 WASM。
 
 `yarn format` 使用 Oxfmt 格式化前端源码、脚本和文档，并使用 gofmt 格式化 `bridge/` 与 `scripts/native-registry/` 下的 Go 文件；`yarn format:check` 只检查，格式不符时返回非零退出码。上游子模块 `external/moejs` 不参与格式化。
 
