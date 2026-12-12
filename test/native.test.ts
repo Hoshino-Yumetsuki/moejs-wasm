@@ -280,6 +280,16 @@ describe("runtime-owned Go reflection handles", () => {
     expect(await second.getField("Count")).toBe(42)
   }, 40_000)
 
+  it("keeps JIT disabled in WASM through both native packages", async () => {
+    const { runtime } = await setup()
+    for (const name of ["moejs", "engine"] as const) {
+      const pkg = await runtime.native(name)
+      expect(await pkg.invoke("JITEnabled")).toBe(false)
+      expect(await pkg.invoke("SetJIT", true)).toBe(false)
+      expect(await pkg.invoke("JITEnabled")).toBe(false)
+    }
+  })
+
   it("uses generated package namespaces, native byte views, callbacks, and root lifetimes", async () => {
     const { runtime, root, realm } = await setup()
     const engine = await runtime.native("engine")
