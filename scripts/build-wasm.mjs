@@ -273,7 +273,14 @@ func (l *Loop) interruptPending() error {
     join(root, "external", "moejs", "THIRD_PARTY_NOTICES"),
     join(output, "THIRD_PARTY_NOTICES")
   )
-  await copyFile(join(goroot, "LICENSE"), join(output, "LICENSE-go"))
+  const goLicense = join(output, "LICENSE-go")
+  try {
+    await copyFile(join(goroot, "LICENSE"), goLicense)
+  } catch (error) {
+    // Homebrew installs Go in libexec but keeps LICENSE one level above it.
+    if (error.code !== "ENOENT" || !goroot.endsWith("/libexec")) throw error
+    await copyFile(join(dirname(goroot), "LICENSE"), goLicense)
+  }
   await copyFile(join(moegoDir, "LICENSE"), join(output, "LICENSE-moego"))
   // A lexical globalThis makes syscall/js and Go's timers instance-local. Do not
   // use eval/new Function: the generated factory also runs under Workers CSP.
