@@ -1,0 +1,77 @@
+syntax = "proto3";
+package moejs.bridge.v1;
+
+// Only freshly encoded frames, never user buffers, are transferred to workers.
+message Frame {
+  enum Kind {
+    UNKNOWN = 0;
+    REQUEST = 1;
+    RESPONSE = 2;
+    HOST_CALL = 3;
+    EVENT = 4;
+    MODULE_REQUEST = 5;
+  }
+  uint32 version = 1;
+  Kind kind = 2;
+  sint64 id = 3; // negative for settlements and other one-way requests
+  string op = 4;
+  repeated Value fields = 5; // request payload or response/event members
+}
+
+// SCALAR (unset data means null), RECORD and LIST carry RPC metadata.
+// GRAPH stores its nodes in items; NODE indexes that table (zero based),
+// LINK refers to an identity (one based).
+message Value {
+  enum Tag {
+    SCALAR = 0;
+    RECORD = 1;
+    LIST = 2;
+    UNDEFINED = 3;
+    NULL_VALUE = 4;
+    BOOLEAN = 5;
+    NUMBER = 6;
+    STRING = 7;
+    STRING16 = 8; // little-endian UTF-16 code units in binary
+    BIGINT = 9;
+    SYMBOL = 10;
+    NATIVE = 11;
+    GRAPH = 12;
+    NODE = 13;
+    ARRAY = 14;
+    OBJECT = 15;
+    MAP = 16;
+    SET = 17;
+    DATE = 18;
+    REGEXP = 19;
+    ERROR = 20;
+    BUFFER = 21;
+    VIEW = 22;
+    LINK = 23;
+    REF = 24;
+    RAW_JSON = 25;
+    FUNCTION = 26;
+    LOOP_ERROR = 27;
+  }
+  Tag tag = 1;
+  oneof data {
+    double number = 2;
+    string text = 3;
+    bool flag = 4;
+    bytes binary = 5;
+    Value child = 6;
+  }
+  // Object entries with a nonempty string key use key on the item itself.
+  // Other entries (including Map and symbol keys) are two-element LISTs.
+  repeated Value items = 7;
+  sint64 id = 8;
+  string kind = 9;
+  string name = 10;
+  uint32 offset = 11;
+  uint32 length = 12;
+  optional bool async = 13;
+  bool temporary = 14;
+  bool raw = 15;
+  Value root = 16;
+  string key = 17; // member name in Frame.fields, RECORD.members or items
+  repeated Value members = 18;
+}

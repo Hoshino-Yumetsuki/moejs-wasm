@@ -15,7 +15,10 @@ export default defineConfig([
     dts: true,
     clean: true,
     minify: true,
-    deps: { neverBundle: [/^node:/, /go-shim\.mjs$/, /\.wasm$/] },
+    deps: {
+      onlyBundle: ["@bufbuild/protobuf"],
+      neverBundle: [/^node:/, /go-shim\.mjs$/, /\.wasm$/]
+    },
     outExtensions({ format }) {
       return { js: format === "es" ? ".mjs" : ".cjs", dts: format === "es" ? ".d.ts" : ".d.cts" }
     }
@@ -29,7 +32,7 @@ export default defineConfig([
     clean: false,
     dts: false,
     minify: true,
-    deps: { neverBundle: [/^node:/, /go-shim\.mjs$/] },
+    deps: { onlyBundle: ["@bufbuild/protobuf"], neverBundle: [/^node:/, /go-shim\.mjs$/] },
     outExtensions: () => ({ js: ".mjs" })
   }
 ])

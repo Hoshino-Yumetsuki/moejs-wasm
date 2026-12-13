@@ -26,15 +26,15 @@ type loopState struct {
 	loopDone      chan struct{}
 }
 
-func (b *bridge) accept(raw string) {
+func (b *bridge) accept(raw []byte) {
 	req, err := parseRequest(raw)
 	if err != nil {
-		b.respond(0, nil, wireError(err.Error()))
+		b.respond(req.ID, nil, err)
 		return
 	}
 	switch req.Op {
 	case "moduleResult":
-		b.acceptModuleResult(req.Payload)
+		b.acceptModuleResult(*req.reply)
 		return
 	case "interruptWord":
 		// Only a worker reads the word; an adapter that forwards it here gets no effect.
@@ -42,9 +42,6 @@ func (b *bridge) accept(raw string) {
 	case "close":
 		b.closeRuntime(req.ID)
 		return
-	}
-	if !req.decoded {
-		req.payloadErr = req.p.UnmarshalJSON(req.Payload)
 	}
 	if req.Op == "settle" && req.payloadErr == nil && b.acceptHostSettlement(&req.p) {
 		return
@@ -119,8 +116,7 @@ func (b *bridge) initializeLoop(o *loopOptions) error {
 // loopErrorHandler is Options.OnError, synchronous on the loop; its values live while the host keeps them.
 func (b *bridge) loopErrorHandler(cb *hostCallback) func(error) {
 	return func(err error) {
-		text := appendJSON(nil, b.errorPayload(err))
-		_, _ = b.callHost(cb.id, []wireValue{{T: "string", V: string(text)}}, wireValue{T: "undefined"})
+		_, _ = b.callHost(cb.id, []wireValue{{T: "loopError", V: b.errorPayload(err)}}, wireValue{T: "undefined"})
 	}
 }
 

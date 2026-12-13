@@ -21,7 +21,9 @@ node examples/node.mjs
 
 请使用 `yarn build` 构建。该命令通过临时 Go overlay 和生成的注册表接入完整功能。
 
-上游新增的可选 JIT 仅支持 amd64 和 arm64 原生构建。WASM 仍使用解释器，端点间的私有字节码格式仍为 v3；旧格式会被拒绝，部署时请一并更新 worker 与 WASM。
+上游新增的可选 JIT 仅支持 amd64 和 arm64 原生构建。WASM 仍使用解释器，端点间的私有字节码格式仍为 v3，旧格式会被拒绝。
+
+部署时请一起更新 JS、`worker.mjs` 和 `moejs.wasm`。内置适配器启动时会检查通信协议版本。
 
 `yarn format` 使用 Oxfmt 格式化前端源码、脚本和文档，并使用 gofmt 格式化 `bridge/` 与 `scripts/native-registry/` 下的 Go 文件；`yarn format:check` 只检查，格式不符时返回非零退出码。上游子模块 `external/moejs` 不参与格式化。
 
@@ -231,6 +233,12 @@ try {
 - 原生接口：`realm.invoke("SetTimeZone", null)` 恢复宿主时区；`rt.native("engine")` 提供 `LoadLocation` 与 `FixedZone`。Intl 在首次使用时构建，MoeJS 的“每进程解码一次”在这里是每个 Runtime（WASM 实例）一次。
 
 ## 值传输与宿主函数
+
+内置适配器使用 Protobuf 二进制帧传递调用、返回值、宿主回调、事件和模块请求。协议定义见 [bridge/rpc.proto](bridge/rpc.proto)，由 TypeScript 和 Go 直接编解码，构建不需要 `protoc`。通信协议版本（v1）和私有字节码版本（v3）相互独立。
+
+`ArrayBuffer` 和编译后的字节码直接写入 Protobuf 的 `bytes` 字段，不经过 Base64。Node.js 和浏览器的 Worker 只转移新建的帧，调用方的缓冲区不会被分离。参数在调用时取快照；即使请求还在排队，之后修改原缓冲区也不会改变参数。同一对象图中指向同一缓冲区的多个视图仍共享一份副本，并保留各自的偏移和长度。
+
+自定义 `Adapter` 仍收发消息对象。声明 `binary: true` 后，缓冲区和字节码以 `Uint8Array` 传递；省略时使用原有的 Base64 字符串。包装内置适配器时请透传 `handlers`。HTTP 元数据、流式请求体和中断控制字沿用各自的传输路径。
 
 普通调用按值复制原始值、BigInt、数组、对象及常见内建类型，支持循环和共享引用。SharedArrayBuffer 也会复制，guest 的 Atomics 操作仅影响副本。
 

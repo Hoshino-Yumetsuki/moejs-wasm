@@ -60,8 +60,8 @@ function deadline(ms: number, expire: () => void): Deadline {
 
 type CodePayload = {
   source?: string
-  code?: string
-  earlyCode?: string
+  code?: string | Uint8Array
+  earlyCode?: string | Uint8Array
   params?: string
   body?: string
   module?: CodePayload
@@ -122,6 +122,7 @@ function thenOf(value: unknown): Then | undefined {
 
 /** One scoped codec and operation queue per isolated Go endpoint. */
 export class Transport {
+  private readonly binary: boolean
   private endpoint?: WorkerEndpoint
   private workerReady = false
   private readonly pending = new Map<number, Pending>()
@@ -171,6 +172,7 @@ export class Transport {
     workerURL: string | URL | undefined,
     private timeoutMs?: number
   ) {
+    this.binary = adapter.binary === true
     this.ready = this.readyGate.promise
     void this.ready.catch(() => undefined)
     const startup = timeoutMs ?? defaultTimeoutMs
@@ -183,6 +185,7 @@ export class Transport {
       module,
       { workerURL, timeoutMs: this.timeoutMs ?? defaultTimeoutMs },
       {
+        binary: this.binary,
         message: (message) => this.receive(message),
         error: (error) => void this.stop(fatal(error))
       }
@@ -307,7 +310,8 @@ export class Transport {
           ids.push(id)
           return id
         },
-        this
+        this,
+        this.binary
       )
     } catch (error) {
       for (const id of ids) this.callbacks.delete(id)
@@ -323,7 +327,13 @@ export class Transport {
 
   /** Claims the callbacks a posted payload carries; deep, because a missed root would free a live one. */
   private commit(payload: unknown): void {
-    if (this.staged === 0 || typeof payload !== "object" || payload === null) return
+    if (
+      this.staged === 0 ||
+      typeof payload !== "object" ||
+      payload === null ||
+      ArrayBuffer.isView(payload)
+    )
+      return
     if (isWire(payload)) {
       const ids = (payload as { [stagedIds]?: number[] })[stagedIds]
       if (ids && this.stagedWires!.unregister(payload)) {
@@ -380,7 +390,7 @@ export class Transport {
 
   /** Releases each Go-posted handle occurrence in a message that will not be decoded. */
   discard(data: unknown): void {
-    if (typeof data !== "object" || data === null) return
+    if (typeof data !== "object" || data === null || ArrayBuffer.isView(data)) return
     const wire = data as { t?: unknown; id?: unknown; v?: unknown; temporary?: unknown }
     if (
       (wire.t === "ref" || wire.t === "native") &&

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"math"
 	"reflect"
 	"strings"
@@ -21,7 +20,7 @@ type valueDescriptor struct {
 	Configurable *bool      `json:"configurable"`
 }
 
-// payloadKey is the operand's property key; strings that JSON would corrupt travel as wire values.
+// Property keys with unpaired surrogates travel as UTF-16 wire values.
 func (b *bridge) payloadKey(p *payload) (engine.PropertyKey, error) {
 	r := b.rt.Realm()
 	if p.KeyValue.T == "" {
@@ -345,7 +344,7 @@ func (b *bridge) valuePure(p *payload) (operationResult, error) {
 		if !ok {
 			return operationResult{}, nil
 		}
-		return operationResult{data: wireValue{T: "buffer", Kind: "ArrayBuffer", V: base64Text(base64.StdEncoding.EncodeToString(data))}}, nil
+		return operationResult{data: wireValue{T: "buffer", Kind: "ArrayBuffer", V: data}}, nil
 	case "TypedArrayElements":
 		elems, ok := o.TypedArrayElements()
 		data, viewed := o.BufferData()
@@ -353,7 +352,7 @@ func (b *bridge) valuePure(p *payload) (operationResult, error) {
 		if !ok || !viewed || kind == "" {
 			return operationResult{}, nil
 		}
-		buffer := wireValue{T: "buffer", Kind: "ArrayBuffer", V: base64Text(base64.StdEncoding.EncodeToString(data))}
+		buffer := wireValue{T: "buffer", Kind: "ArrayBuffer", V: data}
 		return operationResult{data: wireValue{T: "view", Kind: kind, Length: len(data) / elementSize(kind), V: buffer}}, nil
 	case "RegExpData":
 		d := o.RegExpData()

@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -30,8 +29,8 @@ const maxArtifactMemory = 1 << 30
 const maxArtifactDepth = 1 << 15
 
 type compilationPayload struct {
-	Code       string  `json:"code"`
-	EarlyCode  string  `json:"earlyCode"`
+	Code       []byte  `json:"code"`
+	EarlyCode  []byte  `json:"earlyCode"`
 	Params     string  `json:"params"`
 	Body       string  `json:"body"`
 	Generator  bool    `json:"generator"`
@@ -713,24 +712,20 @@ func (v *artifactVerifier) chain(l *bytecode.EvalLevel) (int, error) {
 	return length, nil
 }
 
-func encodeArtifact(fn *bytecode.Function) (string, error) {
+func encodeArtifact(fn *bytecode.Function) ([]byte, error) {
 	c := artifactCodec{data: []byte(artifactVersion), indexes: make(map[string]uint32), shared: make(map[sharedString]uint32), pointers: make(map[any]uint32)}
 	if err := c.put(reflect.ValueOf(fn), 0); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(c.data) > maxArtifactBytes {
-		return "", errArtifactLimits
-	}
-	return base64.StdEncoding.EncodeToString(c.data), nil
-}
-
-func decodeArtifact(text string, kind bytecode.Kind) (*bytecode.Function, error) {
-	if len(text) > base64.StdEncoding.EncodedLen(maxArtifactBytes) {
 		return nil, errArtifactLimits
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(text)
-	if err != nil {
-		return nil, err
+	return c.data, nil
+}
+
+func decodeArtifact(data []byte, kind bytecode.Kind) (*bytecode.Function, error) {
+	if len(data) > maxArtifactBytes {
+		return nil, errArtifactLimits
 	}
 	if !bytes.HasPrefix(data, []byte(artifactVersion)) {
 		return nil, fmt.Errorf("unsupported bytecode artifact version")
@@ -764,7 +759,7 @@ func (b *bridge) compilePrepared(p *payload) (*compiledModule, error) {
 	var code *bytecode.Function
 	var early func() (*bytecode.Function, error)
 	var err error
-	if p.Code != "" {
+	if len(p.Code) != 0 {
 		code, err = decodeArtifact(p.Code, bytecode.KindModule)
 		if err == nil {
 			early, err = earlyArtifact(code, p.EarlyCode)
@@ -819,7 +814,7 @@ func (b *bridge) compileScriptPrepared(p *payload) (*bytecode.Function, error) {
 	}
 	var code *bytecode.Function
 	var err error
-	if p.Code != "" {
+	if len(p.Code) != 0 {
 		code, err = decodeArtifact(p.Code, bytecode.KindScript)
 	} else {
 		if b.rt != nil {
@@ -859,17 +854,19 @@ func loaded(code *bytecode.Function) func() (*bytecode.Function, error) {
 	return func() (*bytecode.Function, error) { return code, nil }
 }
 
-func earlyArtifact(code *bytecode.Function, text string) (func() (*bytecode.Function, error), error) {
+func earlyArtifact(code *bytecode.Function, data []byte) (func() (*bytecode.Function, error), error) {
 	switch {
-	case text == sameEarlyCode:
+	case string(data) == sameEarlyCode:
 		return loaded(code), nil
-	case text == "" && requestsModules(code):
+	case len(data) == 0 && requestsModules(code):
 		return nil, nil
-	case text == "":
+	case len(data) == 0:
 		return nil, wireError("early exports bytecode is required")
 	}
+	// A lazy variant must not keep the entire module graph's RPC frame alive.
+	data = bytes.Clone(data)
 	return sync.OnceValues(func() (*bytecode.Function, error) {
-		return decodeArtifact(text, bytecode.KindModule)
+		return decodeArtifact(data, bytecode.KindModule)
 	}), nil
 }
 
@@ -886,7 +883,7 @@ func moduleMetadata(mod *compiledModule, exports []string, artifacts bool) (map[
 		if err != nil {
 			return nil, err
 		}
-		early := ""
+		var early []byte
 		if mod.early != nil {
 			variant, err := mod.early()
 			if err != nil {
@@ -895,11 +892,11 @@ func moduleMetadata(mod *compiledModule, exports []string, artifacts bool) (map[
 			if early, err = encodeArtifact(variant); err != nil {
 				return nil, err
 			}
-			if early == code {
-				early, mod.early = sameEarlyCode, loaded(mod.code)
+			if bytes.Equal(early, code) {
+				early, mod.early = []byte(sameEarlyCode), loaded(mod.code)
 			}
 		}
-		metadata["code"], metadata["earlyCode"] = base64Text(code), base64Text(early)
+		metadata["code"], metadata["earlyCode"] = code, early
 	}
 	return metadata, nil
 }
@@ -909,5 +906,5 @@ func scriptMetadata(code *bytecode.Function) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": code.Source.Name, "code": base64Text(data), "referrer": code.ScriptOrModule}, nil
+	return map[string]any{"name": code.Source.Name, "code": data, "referrer": code.ScriptOrModule}, nil
 }

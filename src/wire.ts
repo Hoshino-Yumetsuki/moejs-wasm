@@ -245,10 +245,11 @@ export type WireValue =
   | { t: "date"; v: WireValue; id?: number }
   | { t: "regexp"; v: [WireValue, WireValue, WireValue]; id?: number }
   | { t: "error"; v: [string | WireValue, WireValue][]; id?: number }
-  | { t: "buffer"; v: string; id?: number; kind?: string }
+  | { t: "buffer"; v: string | Uint8Array; id?: number; kind?: string }
   | { t: "view"; v: WireValue; kind: string; offset: number; length: number; id?: number }
   | { t: "link"; id: number }
   | { t: "ref"; id?: number; kind?: string; v?: WireValue; temporary?: boolean }
+  | { t: "loopError"; v: ErrorPayload }
   | { t: "rawjson"; v: string }
   | { t: "function"; id: number; name?: string; length?: number; async?: boolean; raw?: boolean }
 
@@ -325,7 +326,8 @@ const scopedSymbolWires = new WeakMap<ValueScope, WeakMap<symbol, WireValue>>()
 export function encode(
   value: unknown,
   register?: (fn: HostFunction) => number,
-  scope?: ValueScope
+  scope?: ValueScope,
+  binary = false
 ): WireValue {
   const seen = new Map<object, number>()
   const pending: object[] = []
@@ -344,6 +346,7 @@ export function encode(
               v: Array.from({ length: value.length }, (_, index) => value.charCodeAt(index))
             }
       case "number":
+        if (binary) return { t: "number", v: value }
         return {
           t: "number",
           v: Number.isNaN(value)
@@ -421,7 +424,8 @@ export function encode(
         t: "buffer",
         id,
         kind: value instanceof ArrayBuffer ? "ArrayBuffer" : "SharedArrayBuffer",
-        v: toBase64(new Uint8Array(value))
+        // Capture at call time, before the request can wait behind another operation.
+        v: binary ? new Uint8Array(value).slice() : toBase64(new Uint8Array(value))
       }
     if (ArrayBuffer.isView(value)) {
       const length =
@@ -483,7 +487,7 @@ const NodeBuffer = (
     }
   }
 ).Buffer
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   if (nativeBase64.prototype.toBase64) return nativeBase64.prototype.toBase64.call(bytes)
   if (NodeBuffer)
     return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString("base64")
@@ -492,7 +496,7 @@ function toBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
   return btoa(binary)
 }
-function fromBase64(text: string): Uint8Array<ArrayBuffer> {
+export function fromBase64(text: string): Uint8Array<ArrayBuffer> {
   if (nativeBase64.fromBase64) return nativeBase64.fromBase64(text) as Uint8Array<ArrayBuffer>
   if (NodeBuffer) {
     const view = NodeBuffer.from(text, "base64")
@@ -624,6 +628,8 @@ export function decode(value: WireValue, scope?: ValueScope): unknown {
         return seen.get(value.id)
       case "function":
         throw failure("bridge", "Unexpected host function in guest result")
+      case "loopError":
+        return value.v
       case "rawjson":
         return new RawMessage(value.v)
       default: {
@@ -647,11 +653,13 @@ export function decode(value: WireValue, scope?: ValueScope): unknown {
               if (value.kind === "SharedArrayBuffer") {
                 if (typeof SharedArrayBuffer === "undefined")
                   throw failure("bridge", "SharedArrayBuffer is unavailable in this host")
-                const bytes = fromBase64(value.v)
+                const bytes = typeof value.v === "string" ? fromBase64(value.v) : value.v
                 const buffer = new SharedArrayBuffer(bytes.length)
                 new Uint8Array(buffer).set(bytes)
                 out = buffer
-              } else out = fromBase64(value.v).buffer
+              } else
+                out = (typeof value.v === "string" ? fromBase64(value.v) : new Uint8Array(value.v))
+                  .buffer
               break
             case "view": {
               const ctor = viewConstructors[value.kind]

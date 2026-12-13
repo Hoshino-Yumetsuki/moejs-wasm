@@ -282,6 +282,23 @@ func (l *Loop) interruptPending() error {
     await copyFile(join(dirname(goroot), "LICENSE"), goLicense)
   }
   await copyFile(join(moegoDir, "LICENSE"), join(output, "LICENSE-moego"))
+  const protobufDir = execFileSync(
+    go,
+    ["list", "-m", "-f", "{{.Dir}}", "google.golang.org/protobuf"],
+    { encoding: "utf8", cwd: root }
+  ).trim()
+  await copyFile(join(protobufDir, "LICENSE"), join(output, "LICENSE-protobuf-go"))
+  // The bundled JS package ships its Apache and BSD notices on the wire sources.
+  const wireDir = dirname(fileURLToPath(import.meta.resolve("@bufbuild/protobuf/wire")))
+  const notices = await Promise.all(
+    ["binary-encoding.js", "varint.js"].map(async (file) => {
+      const source = await readFile(join(wireDir, file), "utf8")
+      const header = source.match(/^(?:\/\/.*\r?\n)+/)?.[0]
+      if (!header) throw new Error("Missing protobuf license header: " + file)
+      return header
+    })
+  )
+  await writeFile(join(output, "LICENSE-protobuf-es"), notices.join("\n"))
   // A lexical globalThis makes syscall/js and Go's timers instance-local. Do not
   // use eval/new Function: the generated factory also runs under Workers CSP.
   await writeFile(

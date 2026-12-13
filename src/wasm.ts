@@ -15,6 +15,7 @@ export interface WasmOptions extends Omit<EngineOptions, "adapter" | "wasmURL" |
 /** Runs in the current JS realm, without workers or platform-specific imports. */
 export function wasmAdapter(source: WasmSource): Adapter {
   return {
+    binary: true,
     async loadModule() {
       if (source instanceof WebAssembly.Module) return source
       if (source instanceof Response) return compileResponse(source)

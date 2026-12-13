@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"reflect"
 	"sync"
 
@@ -183,14 +182,17 @@ func (b *bridge) requestModule(kind string, referrer any, specifier string, meta
 	ch := make(chan moduleReply, 1)
 	b.moduleWaiters[id] = ch
 	b.moduleMu.Unlock()
-	message := map[string]any{"type": "moduleRequest", "id": id, "kind": kind, "referrer": referrer, "specifier": specifier}
+	message := newFrame(moduleFrame, id)
+	message = appendValue(message, frameField, "kind", kind)
+	message = appendValue(message, frameField, "referrer", referrer)
+	message = appendValue(message, frameField, "specifier", specifier)
 	if meta != nil {
-		message["meta"] = b.retainValue(engine.ObjectValue(meta))
+		message = appendValue(message, frameField, "meta", b.retainValue(engine.ObjectValue(meta)))
 	}
 	depth := b.nestedDepth
 	b.syncHostActive.Add(1)
 	defer b.syncHostActive.Add(-1)
-	b.post(marshal(message))
+	b.post(message)
 	b.replayDeferred()
 	reply := <-ch
 	b.awaitNested(depth)
@@ -202,11 +204,7 @@ func (b *bridge) requestModule(kind string, referrer any, specifier string, meta
 	}
 	return reply, nil
 }
-func (b *bridge) acceptModuleResult(raw json.RawMessage) {
-	var reply moduleReply
-	if decodeModuleReply(raw, &reply) != nil {
-		return
-	}
+func (b *bridge) acceptModuleResult(reply moduleReply) {
 	b.moduleMu.Lock()
 	ch := b.moduleWaiters[reply.ID]
 	delete(b.moduleWaiters, reply.ID)

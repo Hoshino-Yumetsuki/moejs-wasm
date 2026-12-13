@@ -3,11 +3,9 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
-	"math"
 	"math/big"
 	"reflect"
 	"strings"
@@ -99,32 +97,12 @@ func (d *wireDecoder) value(w wireValue, depth int) (moejs.Value, error) {
 			return moejs.String(s), nil
 		}
 	case "string16":
-		items, ok := w.V.([]any)
-		if !ok {
-			break
+		if units, ok := w.V.([]uint16); ok {
+			return engine.StringValue(engine.FromUTF16(units)), nil
 		}
-		units := make([]uint16, len(items))
-		for i, x := range items {
-			n, ok := x.(float64)
-			if !ok || n < 0 || n > 65535 || n != math.Trunc(n) {
-				return moejs.Undefined(), wireError("invalid UTF16 code unit")
-			}
-			units[i] = uint16(n)
-		}
-		return engine.StringValue(engine.FromUTF16(units)), nil
 	case "number":
 		if n, ok := w.V.(float64); ok {
 			return moejs.Number(n), nil
-		}
-		switch s {
-		case "NaN":
-			return moejs.Number(math.NaN()), nil
-		case "Infinity":
-			return moejs.Number(math.Inf(1)), nil
-		case "-Infinity":
-			return moejs.Number(math.Inf(-1)), nil
-		case "-0":
-			return moejs.Number(math.Copysign(0, -1)), nil
 		}
 	case "bigint":
 		if digits := strings.TrimLeft(strings.TrimLeft(s, "+-"), "0"); len(digits) > maxBigIntDigits {
@@ -344,7 +322,7 @@ func (d *wireDecoder) value(w wireValue, depth int) (moejs.Value, error) {
 	return moejs.Undefined(), wireError("invalid wire value of type " + w.T)
 }
 
-// Breadth-first graph nodes keep nesting off the Go and JSON stacks.
+// Breadth-first graph nodes keep protobuf nesting independent of object depth.
 func (b *bridge) encode(v moejs.Value) (wireValue, error) {
 	if err := b.rt.Realm().CheckInterrupt(); err != nil {
 		return wireValue{}, err
@@ -369,7 +347,7 @@ func (b *bridge) encode(v moejs.Value) (wireValue, error) {
 		return root, err
 	}
 	keys := make(map[engine.PropertyKey]any)
-	nodes := append(make([]byte, 0, 1024), '[')
+	nodes := make(graphFields, graphHeadroom, 1024)
 	for index := 0; index < len(queue); index++ {
 		current := queue[index]
 		depth = current.depth
@@ -380,12 +358,9 @@ func (b *bridge) encode(v moejs.Value) (wireValue, error) {
 		if err != nil {
 			return wireValue{}, err
 		}
-		if index != 0 {
-			nodes = append(nodes, ',')
-		}
-		nodes = node.appendJSON(nodes)
+		nodes = appendValue(nodes, itemField, "", &node)
 	}
-	return wireValue{T: "graph", V: rawJSON(append(nodes, ']')), Root: &root}, nil
+	return wireValue{T: "graph", V: nodes, Root: &root}, nil
 }
 
 func copiedClass(class engine.Class) bool {
@@ -428,19 +403,7 @@ func (b *bridge) encodeLeaf(v moejs.Value) (wireValue, error) {
 	case engine.TypeString:
 		return encodeString(v.AsString()), nil
 	case engine.TypeNumber:
-		n := v.AsNumber()
-		var out any = n
-		switch {
-		case math.IsNaN(n):
-			out = "NaN"
-		case math.IsInf(n, 1):
-			out = "Infinity"
-		case math.IsInf(n, -1):
-			out = "-Infinity"
-		case n == 0 && math.Signbit(n):
-			out = "-0"
-		}
-		return wireValue{T: "number", V: out}, nil
+		return wireValue{T: "number", V: v.AsNumber()}, nil
 	case engine.TypeBigInt:
 		return wireValue{T: "bigint", V: v.AsBigInt().ToString()}, nil
 	case engine.TypeSymbol:
@@ -489,7 +452,7 @@ func (b *bridge) encodeObject(v moejs.Value, id int, child func(moejs.Value) (wi
 		return wireValue{T: "regexp", ID: id, V: []wireValue{source, flags, index}}, nil
 	case engine.ClassArrayBuffer, engine.ClassSharedArrayBuffer:
 		data, _ := o.BufferData()
-		return wireValue{T: "buffer", ID: id, V: base64Text(base64.StdEncoding.EncodeToString(data)), Kind: o.ClassName()}, nil
+		return wireValue{T: "buffer", ID: id, V: data, Kind: o.ClassName()}, nil
 	case engine.ClassTypedArray, engine.ClassDataView:
 		buffer, e := get("buffer")
 		if e != nil {
@@ -660,7 +623,7 @@ func (b *bridge) encodeKey(key engine.PropertyKey, cache map[engine.PropertyKey]
 	}
 	var encoded any
 	if s := key.ToJSString(b.rt.Realm()); s.IsWellFormed() {
-		encoded = rawJSON(appendString(nil, s.GoString()))
+		encoded = s.GoString()
 	} else {
 		encoded = encodeString(s)
 	}
@@ -673,28 +636,18 @@ func encodeString(s *engine.String) wireValue {
 	if s.IsWellFormed() {
 		return wireValue{T: "string", V: s.GoString()}
 	}
-	units := s.UTF16()
-	out := make([]int, len(units))
-	for i, n := range units {
-		out[i] = int(n)
-	}
-	return wireValue{T: "string16", V: out}
+	return wireValue{T: "string16", V: s.UTF16()}
 }
-func marshal(v any) string { return string(appendJSON(nil, v)) }
 
 func wireBytes(w wireValue) ([]byte, error) {
-	text, ok := w.V.(string)
+	data, ok := w.V.([]byte)
 	if !ok {
-		return nil, wireError("invalid buffer data")
-	}
-	data, err := base64.StdEncoding.Strict().DecodeString(text)
-	if err != nil {
 		return nil, wireError("invalid buffer data")
 	}
 	return data, nil
 }
 
-// flattenWire keeps JSON serialization depth independent of the guest graph depth.
+// flattenWire keeps serialization depth independent of the guest graph depth.
 func flattenWire(root wireValue) wireValue {
 	nodes := []wireValue{}
 	var flatten func(any) any

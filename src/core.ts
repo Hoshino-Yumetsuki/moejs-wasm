@@ -203,8 +203,8 @@ interface ModuleData {
   moduleId: number
   name: string
   typeScript: boolean
-  code: string
-  earlyCode: string
+  code: string | Uint8Array
+  earlyCode: string | Uint8Array
   links: boolean
   requestLocations?: Record<string, { line: number; column: number }>
   graph?: Map<number, ModuleRecord>
@@ -214,20 +214,20 @@ interface ScriptData {
   engine: Engine
   scriptId: number
   name: string
-  code: string
+  code: string | Uint8Array
 }
 interface ModuleMetadata {
   name: string
   exports: string[]
   requests: string[]
-  code: string
-  earlyCode: string
+  code: string | Uint8Array
+  earlyCode: string | Uint8Array
   links: boolean
   requestLocations: Record<string, { line: number; column: number }>
 }
 interface ScriptMetadata {
   name: string
-  code: string
+  code: string | Uint8Array
   // ScriptOrModule: its import() or import.meta needs the descriptor for the realm's life.
   referrer: boolean
 }
@@ -241,8 +241,8 @@ function loopWireOptions(transport: Transport, options: EventLoopOptions | false
   return {
     onError: onError
       ? transport.encode(
-          defineHostFunction((text: unknown) =>
-            onError(new MoeJSError(JSON.parse(text as string) as ErrorPayload, transport))
+          defineHostFunction((error: unknown) =>
+            onError(new MoeJSError(error as ErrorPayload, transport))
           )
         )
       : undefined,

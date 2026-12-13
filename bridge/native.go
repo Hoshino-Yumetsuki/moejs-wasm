@@ -32,13 +32,13 @@ type nativePointer struct {
 	pointer uintptr
 }
 type nativePayload struct {
-	Native       wireValue       `json:"native"`
-	NativeTarget wireValue       `json:"nativeTarget"`
-	NativeRoot   string          `json:"nativeRoot"`
-	NativeType   json.RawMessage `json:"nativeType"`
-	Method       string          `json:"method"`
-	Field        string          `json:"field"`
-	NativeArgs   wireValue       `json:"nativeArgs"`
+	Native       wireValue `json:"native"`
+	NativeTarget wireValue `json:"nativeTarget"`
+	NativeRoot   string    `json:"nativeRoot"`
+	NativeType   any       `json:"nativeType"`
+	Method       string    `json:"method"`
+	Field        string    `json:"field"`
+	NativeArgs   wireValue `json:"nativeArgs"`
 }
 
 var nativeValueType = reflect.TypeOf(moejs.Undefined())
@@ -187,18 +187,7 @@ func (b *bridge) encodeNativeGraph(v reflect.Value, state *nativeEncoding) (wire
 		}
 		return wireValue{T: "number", V: float64(n)}, nil
 	case reflect.Float32, reflect.Float64:
-		n := v.Float()
-		var x any = n
-		if math.IsNaN(n) {
-			x = "NaN"
-		} else if math.IsInf(n, 1) {
-			x = "Infinity"
-		} else if math.IsInf(n, -1) {
-			x = "-Infinity"
-		} else if n == 0 && math.Signbit(n) {
-			x = "-0"
-		}
-		return wireValue{T: "number", V: x}, nil
+		return wireValue{T: "number", V: v.Float()}, nil
 	case reflect.Array, reflect.Slice:
 		if v.Kind() == reflect.Slice {
 			key := nativeSliceIdentity{v.Type(), v.Pointer(), v.Len()}
@@ -1137,31 +1126,34 @@ func nativeNamedTypes() map[string]reflect.Type {
 	}
 	return types
 }
-func nativeSchemaType(raw json.RawMessage, depth int) (reflect.Type, error) {
+func nativeSchemaType(raw any, depth int) (reflect.Type, error) {
 	if depth > 100 {
 		return nil, wireError("native schema nesting exceeds 100")
 	}
-	var name string
-	if json.Unmarshal(raw, &name) == nil {
+	if name, ok := raw.(string); ok {
 		if t, ok := nativeNamedTypes()[name]; ok {
 			return t, nil
 		}
 		return nil, wireError("unknown native type " + name)
 	}
 	var schema struct {
-		Kind    string          `json:"kind"`
-		Element json.RawMessage `json:"element"`
-		Key     json.RawMessage `json:"key"`
-		Value   json.RawMessage `json:"value"`
-		Length  int             `json:"length"`
+		Kind    string `json:"kind"`
+		Element any    `json:"element"`
+		Key     any    `json:"key"`
+		Value   any    `json:"value"`
+		Length  int    `json:"length"`
 		Fields  []struct {
-			Name string          `json:"name"`
-			Type json.RawMessage `json:"type"`
-			Tag  string          `json:"tag"`
+			Name string `json:"name"`
+			Type any    `json:"type"`
+			Tag  string `json:"tag"`
 		} `json:"fields"`
 	}
-	if e := json.Unmarshal(raw, &schema); e != nil {
-		return nil, e
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return nil, wireError("invalid native type schema")
+	}
+	if err := assignFields(reflect.ValueOf(&schema).Elem(), fields); err != nil {
+		return nil, err
 	}
 	switch schema.Kind {
 	case "pointer", "slice", "array":

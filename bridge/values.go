@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
@@ -350,7 +349,7 @@ func (b *bridge) encodeConverted(value any) (wireValue, error) {
 			if x == nil {
 				return wireValue{T: "null"}, nil
 			}
-			return wireValue{T: "buffer", V: base64Text(base64.StdEncoding.EncodeToString(x))}, nil
+			return wireValue{T: "buffer", V: x}, nil
 		}
 		rv := reflect.ValueOf(value)
 		if rv.IsValid() && (rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {

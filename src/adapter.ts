@@ -1,3 +1,4 @@
+import { checkProtocol, decodeMessage, encodeRequest, frameVersion } from "./protobuf"
 import type { ErrorPayload, WireValue } from "./wire"
 import type { NetworkMessage } from "./network"
 
@@ -9,7 +10,7 @@ export interface WorkerRequest {
 }
 
 export type WorkerMessage =
-  | { type: "ready" }
+  | { type: "ready"; protocol?: number }
   | { type: "fatal"; error: ErrorPayload }
   | { type: "response"; id: number; ok: boolean; value?: unknown; error?: ErrorPayload }
   | { type: "hostCall"; id: number; callbackId: number; args: WireValue[]; thisValue?: WireValue }
@@ -41,6 +42,7 @@ export interface WorkerEndpoint {
 }
 
 export interface WorkerHandlers {
+  binary?: boolean
   message(message: WorkerMessage): void
   error(error: unknown): void
 }
@@ -72,17 +74,30 @@ export async function compileResponse(response: Response): Promise<WebAssembly.M
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
+export function initWorker(module: WebAssembly.Module) {
+  return { type: "init", module, protocol: frameVersion } as const
+}
+
 // Network results carry bytes and the interrupt word a SharedArrayBuffer; worker JS handles both, not Go.
-export function toWorker(message: WorkerRequest): WorkerRequest | string {
+export function toWorker(message: WorkerRequest): WorkerRequest | Uint8Array<ArrayBuffer> {
   return message.op === "networkResult" || message.op === "interruptWord"
     ? message
-    : JSON.stringify(message)
+    : encodeRequest(message)
 }
-export function fromWorker(data: WorkerMessage | string): WorkerMessage {
-  return typeof data === "string" ? (JSON.parse(data) as WorkerMessage) : data
+export function fromWorker(data: WorkerMessage | Uint8Array, handlers: WorkerHandlers): void {
+  try {
+    const message =
+      data instanceof Uint8Array ? decodeMessage(data, handlers.binary === true) : data
+    if (message.type === "ready") checkProtocol(message.protocol)
+    handlers.message(message)
+  } catch (error) {
+    handlers.error(error)
+  }
 }
 
 export interface Adapter {
+  /** Opt into Uint8Array buffers and bytecode. Omit for legacy Base64 payloads. */
+  readonly binary?: boolean
   loadModule(wasmURL?: string | URL): Promise<WebAssembly.Module>
   /** Start a separate runtime, emit ready when dispatch is installed. */
   createWorker(

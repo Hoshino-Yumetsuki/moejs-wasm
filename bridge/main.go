@@ -3,10 +3,8 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,10 +50,9 @@ func compileBudget(p *payload) int64 {
 type request struct {
 	ID         int
 	Op         string
-	Payload    json.RawMessage
+	reply      *moduleReply
 	p          payload
 	payloadErr error
-	decoded    bool
 	nested     bool
 }
 
@@ -140,7 +137,7 @@ type bridge struct {
 	scripts        map[int]*bytecode.Function
 	hostCalls      map[int]hostCall
 	shutdown       chan struct{}
-	idle           chan string
+	idle           chan []byte
 	nextHostCall   int
 	pendingOps     map[int]*pendingOperation
 	hostMu         sync.Mutex
@@ -158,12 +155,13 @@ func main() {
 	global := js.Global()
 	initLocalZone(global)
 	host = jsCallbacks{global.Get("__moeMessage"), global.Get("__moeNetworkAllow"), global.Get("__moeNetwork")}
-	b := &bridge{modules: make(map[int]*compiledModule), scripts: make(map[int]*bytecode.Function), hostCalls: make(map[int]hostCall), shutdown: make(chan struct{}), idle: make(chan string)}
+	b := &bridge{modules: make(map[int]*compiledModule), scripts: make(map[int]*bytecode.Function), hostCalls: make(map[int]hostCall), shutdown: make(chan struct{}), idle: make(chan []byte)}
 	dispatch := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		if len(args) != 1 || args[0].Type() != js.TypeString {
+		if len(args) != 1 || !args[0].InstanceOf(uint8Array) {
 			return nil
 		}
-		raw := args[0].String()
+		raw := make([]byte, args[0].Length())
+		js.CopyBytesToGo(raw, args[0])
 		select {
 		case b.idle <- raw:
 		default:
@@ -172,13 +170,14 @@ func main() {
 		return nil
 	})
 	bindCallback = b.bindCallback
-	js.Global().Set("__moeDispatch", dispatch)
+	global.Set("__moeProtocol", frameVersion)
+	global.Set("__moeDispatch", dispatch)
 	<-b.shutdown
 	dispatch.Release()
 }
 
 // A sync host callback parks its goroutine, so dispatch starts another when none is idle.
-func (b *bridge) serve(raw string) {
+func (b *bridge) serve(raw []byte) {
 	for {
 		b.accept(raw)
 		raw = <-b.idle
@@ -189,37 +188,42 @@ func (b *bridge) respond(id int, value any, err error) {
 	if id < 0 {
 		return
 	}
-	buf := strconv.AppendInt(append(make([]byte, 0, 64), `{"type":"response","id":`...), int64(id), 10)
+	buf := newFrame(responseFrame, id)
+	buf = appendValue(buf, frameField, "ok", err == nil)
 	if err != nil {
-		buf = appendJSON(append(buf, `,"ok":false,"error":`...), b.errorPayload(err))
+		buf = appendValue(buf, frameField, "error", b.errorPayload(err))
 	} else {
-		buf = appendJSON(append(buf, `,"ok":true,"value":`...), value)
+		buf = appendResult(buf, value)
 	}
-	b.post(string(append(buf, '}')))
+	b.post(buf)
 }
 
-func (b *bridge) post(message string) {
+func sendEvent(kind string, ids []int) {
+	buf := appendValue(newFrame(eventFrame, 0), frameField, "kind", kind)
+	sendFrame(appendValue(buf, frameField, "ids", ids))
+}
+
+func (b *bridge) post(message []byte) {
 	if b.held != nil {
 		ids := b.held
 		b.held = nil
-		host.message.Invoke(marshal(map[string]any{"type": "event", "kind": "held", "ids": ids}))
+		sendEvent("held", ids)
 	}
 	b.releaseMu.Lock()
 	released := b.releasedCallbacks
 	b.releasedCallbacks = nil
 	b.releaseMu.Unlock()
 	if released != nil {
-		host.message.Invoke(marshal(map[string]any{"type": "event", "kind": "released", "ids": released}))
+		sendEvent("released", released)
 	}
-	host.message.Invoke(message)
+	sendFrame(message)
 }
 
 func (b *bridge) postHostCall(id, callbackID int, args []wireValue, this wireValue) {
-	buf := strconv.AppendInt(append(make([]byte, 0, 128), `{"type":"hostCall","id":`...), int64(id), 10)
-	buf = strconv.AppendInt(append(buf, `,"callbackId":`...), int64(callbackID), 10)
-	buf = appendJSON(append(buf, `,"args":`...), args)
-	buf = this.appendJSON(append(buf, `,"thisValue":`...))
-	b.post(string(append(buf, '}')))
+	buf := newFrame(hostCallFrame, id)
+	buf = appendValue(buf, frameField, "callbackId", callbackID)
+	buf = appendValue(buf, frameField, "args", args)
+	b.post(appendValue(buf, frameField, "thisValue", this))
 }
 
 func (b *bridge) guard(fn func() error) error       { return b.guardRuntime(fn, true) }

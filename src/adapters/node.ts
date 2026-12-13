@@ -4,6 +4,7 @@ import {
   cachedModule,
   compileResponse,
   fromWorker,
+  initWorker,
   toWorker,
   type Adapter,
   type WorkerMessage
@@ -11,6 +12,7 @@ import {
 
 export function nodeAdapter(): Adapter {
   return {
+    binary: true,
     async loadModule(wasmURL = new URL("./moejs.wasm", import.meta.url)) {
       const url = typeof wasmURL === "string" ? new URL(wasmURL, import.meta.url) : wasmURL
       if (url.protocol === "file:") {
@@ -30,17 +32,19 @@ export function nodeAdapter(): Adapter {
         execArgv: process.execArgv.filter((arg) => !arg.startsWith("--input-type"))
       })
       let stopped = false
-      worker.on("message", (message: WorkerMessage | string) =>
-        handlers.message(fromWorker(message))
-      )
+      worker.on("message", (message: WorkerMessage | Uint8Array) => fromWorker(message, handlers))
       worker.on("error", (error) => handlers.error(error))
       worker.on("messageerror", (error) => handlers.error(error))
       worker.on("exit", (code) => {
         if (!stopped) handlers.error(new Error(`MoeJS worker exited unexpectedly (${code})`))
       })
-      worker.postMessage({ type: "init", module, json: true })
+      worker.postMessage(initWorker(module))
       return {
-        postMessage: (message) => worker.postMessage(toWorker(message)),
+        postMessage(message) {
+          const data = toWorker(message)
+          if (data instanceof Uint8Array) worker.postMessage(data, [data.buffer])
+          else worker.postMessage(data)
+        },
         async terminate() {
           stopped = true
           await worker.terminate()

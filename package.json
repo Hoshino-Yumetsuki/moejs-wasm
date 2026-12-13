@@ -1,6 +1,6 @@
 {
   "name": "moejs-wasm",
-  "version": "1.0.0-beta.4",
+  "version": "1.0.0-beta.5",
   "description": "Isolated MoeJS JavaScript and TypeScript runtimes powered by Go WebAssembly workers",
   "type": "module",
   "main": "lib/node.cjs",
@@ -93,6 +93,7 @@
     "bench": "node bench/bench.mjs"
   },
   "devDependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
     "@types/node": "^26.6.6",
     "miniflare": "^4.20260730.0",
     "oxfmt": "^0.78.0",

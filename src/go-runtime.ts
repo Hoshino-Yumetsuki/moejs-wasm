@@ -1,13 +1,14 @@
+import { checkProtocol, decodeMessage, encodeRequest, frameVersion } from "./protobuf"
 import type { WorkerEndpoint, WorkerHandlers, WorkerMessage, WorkerRequest } from "./adapter"
 import type { NetworkError, NetworkMessage, NetworkRequest } from "./network"
 import { errorPayload } from "./wire"
 
 export interface GoHandlers extends WorkerHandlers {
-  json?(message: string): void
+  frame?(message: Uint8Array<ArrayBuffer>): void
 }
 
 export interface GoEndpoint extends WorkerEndpoint {
-  postJSON(request: string): void
+  postFrame(request: Uint8Array): void
   setInterruptWord(word: Int32Array): void
 }
 
@@ -36,7 +37,7 @@ export async function startGoRuntime(
   handlers: GoHandlers
 ): Promise<GoEndpoint> {
   let closed = false
-  let dispatch: ((request: string) => void) | undefined
+  let dispatch: ((request: Uint8Array) => void) | undefined
   let termination: Promise<void> | undefined
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let stopped = false
@@ -71,11 +72,15 @@ export async function startGoRuntime(
       if (!closed && !stopped) handlers.message(message)
     })
   }
-  const deliverJSON = (json: string) => {
+  const deliverFrame = (frame: Uint8Array<ArrayBuffer>) => {
     queueMicrotask(() => {
       if (closed || stopped) return
-      if (handlers.json) handlers.json(json)
-      else handlers.message(JSON.parse(json) as WorkerMessage)
+      try {
+        if (handlers.frame) handlers.frame(frame)
+        else handlers.message(decodeMessage(frame, handlers.binary === true))
+      } catch (error) {
+        handlers.error(error)
+      }
     })
   }
   const scope: Record<string, unknown> = {
@@ -100,7 +105,7 @@ export async function startGoRuntime(
       timers.delete(timer)
       clearTimeout(timer)
     },
-    __moeMessage: deliverJSON,
+    __moeMessage: deliverFrame,
     __moeTimeZone: hostTimeZone(),
     __moeNetworkAllow(request: string) {
       const call = networkCall({ kind: "allow", request: JSON.parse(request) as NetworkRequest })
@@ -131,9 +136,6 @@ export async function startGoRuntime(
           void cancelNetwork(message.bodyId ?? call.id).catch(() => {})
         }
       }
-    },
-    __moeFatal(error: string) {
-      deliver({ type: "fatal", error: JSON.parse(error) })
     }
   }
   const clearTimers = () => {
@@ -146,6 +148,13 @@ export async function startGoRuntime(
     for (const pending of networkPending.values())
       pending.reject({ message: "MoeJS Go runtime is closed" })
     networkPending.clear()
+    dispatch = undefined
+    delete scope.__moeProtocol
+    delete scope.__moeDispatch
+    delete scope.__moeMessage
+    delete scope.__moeNetworkAllow
+    delete scope.__moeNetwork
+    delete scope.__moeTimeZone
   }
   try {
     const go = createGo(scope)
@@ -169,9 +178,10 @@ export async function startGoRuntime(
     if (typeof scope.__moeDispatch !== "function") {
       throw new Error("MoeJS Go bridge did not install its dispatch function")
     }
-    dispatch = scope.__moeDispatch as (request: string) => void
-    deliver({ type: "ready" })
-    const postJSON = (request: string) => {
+    checkProtocol(scope.__moeProtocol)
+    dispatch = scope.__moeDispatch as (request: Uint8Array) => void
+    deliver({ type: "ready", protocol: frameVersion })
+    const postFrame = (request: Uint8Array) => {
       if (closed || stopped) throw new Error("MoeJS Go runtime is closed")
       try {
         dispatch?.(request)
@@ -180,7 +190,7 @@ export async function startGoRuntime(
       }
     }
     return {
-      postJSON,
+      postFrame,
       setInterruptWord(word) {
         interruptWord = word
       },
@@ -196,24 +206,14 @@ export async function startGoRuntime(
           else pending?.resolve(result.value)
           return
         }
-        postJSON(JSON.stringify(request))
+        postFrame(encodeRequest(request))
       },
       terminate() {
         if (termination) return termination
         closed = true
-        if (!stopped) dispatch?.(JSON.stringify({ id: -2147483648, op: "close", payload: {} }))
-        termination = lifetime
-          .catch(() => undefined)
-          .finally(() => {
-            dispatch = undefined
-            cleanup()
-            delete scope.__moeDispatch
-            delete scope.__moeMessage
-            delete scope.__moeFatal
-            delete scope.__moeNetworkAllow
-            delete scope.__moeNetwork
-            delete scope.__moeTimeZone
-          })
+        if (!stopped)
+          dispatch?.(encodeRequest({ type: "request", id: -2147483648, op: "close", payload: {} }))
+        termination = lifetime.catch(() => undefined).finally(cleanup)
         return termination
       }
     }
