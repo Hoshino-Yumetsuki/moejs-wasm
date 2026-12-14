@@ -17,7 +17,7 @@ yarn format:check
 node examples/node.mjs
 ```
 
-`external/moejs` 是 Git submodule，当前固定到上游 [`bc19de0`](https://github.com/MoeForge/moejs/commit/bc19de03c8e6bbb183764bb72c59170d5305f535)，Go 模块路径为 `github.com/MoeForge/moejs`。构建产物位于 `lib/`，发布包已包含这些产物，使用时无需安装 Go。
+`external/moejs` 是 Git submodule，当前固定到上游 [`f81c9ff`](https://github.com/MoeForge/moejs/commit/f81c9ff91c46eb3728576cd45ef9e722cd389496)，Go 模块路径为 `github.com/MoeForge/moejs`。构建产物位于 `lib/`，发布包已包含这些产物，使用时无需安装 Go。
 
 请使用 `yarn build` 构建。该命令通过临时 Go overlay 和生成的注册表接入完整功能。
 
@@ -225,7 +225,10 @@ try {
 
 编译结果可在同一 Engine 的多个 Runtime 中使用。再导出 Hook 与所属链接图绑定。
 
-### 时区与语言
+### 时钟、时区与语言
+
+- `clock`：传入 `Date` 或 Unix 毫秒整数可固定当前时间，也可传入返回这两种值之一的宿主函数（支持 Promise）。`await rt.setNow(clock)` 可随时更换时钟，`await rt.setNow()` 恢复真实时间。固定值无需逐次调用宿主。
+- 时钟影响 `Date.now()`、`new Date()`、`Date()` 和未指定时间的 `Intl.DateTimeFormat.format()`／`formatToParts()`，不改变定时器、任务或请求的截止时间。
 
 - `locale`：Intl 与 `toLocaleString` 的默认语言，BCP 47 标签；空串或非法标签为 `en-US`（与 MoeJS `Options.Locale` 一致，不读取环境）。
 - `timeZone`：`Date` 的本地时区，也是 `Intl.DateTimeFormat` 的默认时区，取值同 Go `time.LoadLocation`（IANA 名称区分大小写，`"UTC"`，`""` 为 UTC，`"Local"` 为宿主时区）；未知名称报错 `unknown time zone <name>`。
@@ -281,6 +284,21 @@ await rt.setGlobal("host", {
 Runtime 提供 `construct`、`newObject`、`newObjectWithProto`、`newArray`、`newArrayLen`、`newRegExp`、`newArrayBuffer`、`detachArrayBuffer`、`global()`、`intrinsic(name)`，以及运算 `sameValue`、`sameValueZero`、`strictEquals`、`looseEquals`、`isLessThan`、`lessThan` 等、`add`、`instanceOf`、`ordinaryHasInstance` 与 `stringToBigInt`。`undefined`、`null`、布尔值与数字的句柄直接携带值，不占用槽位。
 
 宿主数据路径：`fromHost`、`setGlobal` 与 `call` 参数会立即按结构复制普通 JS 值；`rt.fromGo(value)` 对应 MoeJS `Runtime.FromGo`，按需转换容器且键排序，`Date` 变为 RFC 3339 字符串，适合只读取一部分的大参数。`new RawMessage(text)` 对应 `json.RawMessage`：在 `fromGo` 中首次读取时才解析，未读取的值经 `toGo` 返回 `RawMessage`。`NativeHandle` 作为参数或全局值时按 `FromGo` 转换 Go 值。
+
+`rt.hasGlobal(name)` 和 `rt.globalNames()` 检查全局对象自身的绑定，包括尚未初始化的内建对象，不会触发 getter 或延迟初始化。请在运行用户代码前调用 `rt.deleteGlobal(name)`，它也能删除不可配置的属性和延迟绑定。删除不影响 `let`、`const`、`class` 等词法声明；`undefined`、`NaN`、`Infinity` 的直接引用可能已经被编译器折叠成常量。
+
+`rt.newArrayBuffer(data, options?)` 会复制传入的字节。可以用同一 Runtime 的密钥阻止 guest 通过转移操作分离缓冲区：
+
+```js
+const key = await rt.newArrayBufferDetachKey()
+const buffer = await rt.newArrayBuffer(new Uint8Array([1, 2]), { detachKey: key })
+await rt.setGlobal("buf", buffer)
+// 使用完毕后，只有原来的密钥能分离该缓冲区。
+await rt.detachArrayBuffer(buffer, key)
+await key.release()
+```
+
+只有宿主另设内存预算时才应传入 `externallyAccounted: true`。此时底层字节不计入 guest 的存活内存，仍占用 WASM 内存；切片、克隆等产生的新副本按普通 JS 内存计量。
 
 ### Realm 与原生接口
 
@@ -359,6 +377,12 @@ await remove()
 `rt.eventLoop` 提供 `start()`、`run()`、`stop()`、`post()`、`interrupt()` 和 `terminate()` 等控制方法。`newRuntime()` 会自动启动事件循环，第一次 `start()` 或 `run()` 接管这次启动，此后与 MoeJS 一样，循环已在运行时再次调用会以 `ERR_LOOP_RUNNING` 拒绝。`run(fn)` 先在循环上调用 `fn`，`fn` 抛出时 `run()` 以该错误拒绝。不带任务的 `runOnLoop()`／`post()` 只报告循环是否存活；宿主任务的参数是 Runtime。`eventLoop.onError(error)` 在循环上同步运行，`error` 是 `MoeJSError`，其中的 `Value` 在回调结束后仍可使用。`newRuntime({ eventLoop: false })` 得到没有定时器、Web API 和事件循环的 Runtime；`rt.newEventLoop()` 在这种 Runtime 上或 `terminate()` 之后创建新的循环（不会自动启动），Web API 仍绑定在第一个循环上。`eventLoop.onError` 可处理原生回调错误，`eventLoop.resetMemoryPerTask` 可按任务重置分配预算。与 MoeJS `Loop.Run` 一致，`run(options?)` 默认没有截止时间，可传入 `timeoutMs` 或 `signal`。
 
 `post()` 支持同步和异步宿主任务，任务错误由 `onError` 或 `run()` 的拒绝处理。`eventLoop.onIdle()` 在循环等待前调用，`eventLoop.onWake()` 在等待后有任务可执行时、执行之前调用；两者均等待异步回调。`onIdle` 抛出或拒绝的错误与 `onError` 的错误一样被忽略；`onWake` 的错误停止循环并传给 `run()` 或 `stop()`，保留待执行任务且不中断 Runtime，可再次运行。循环停止、终止或无需继续运行时，空闲后可能没有 `onWake`。回调运行在循环上，不要在其中等待 `stop()` 或 `terminate()`，否则可能死锁；若 `onWake` 等待外部资源，停止或终止前应先解除该等待。
+
+`eventLoop.onStop(error)` 在后台循环结束、`stop()` 或 `terminate()` 返回前执行，正常停止时收到 `null`，否则收到最终的 `MoeJSError`。循环会等待回调完成，但忽略回调抛出的错误。`run()` 本身不触发 `onStop`；首次 `run()` 接管 `newRuntime()` 自动启动的后台循环时，会先停止该后台循环并触发一次 `onStop`。不要在回调中等待 `stop()` 或 `terminate()`。
+
+`eventLoop.taskTimeoutMs` 为每个定时器、immediate 和投递任务分别设置时限，包括任务返回前排空的微任务。默认关闭，非正数也表示关闭。通过运行中的循环投递的宿主请求同样受限；`run(fn)` 的初始 `fn` 不受此限制。在任务的同步宿主回调内，`await rt.eventLoop.taskContext()` 返回当前任务的 Go `context.Context` 原生句柄，可通过 `invoke("Deadline")` 读取截止时间；任务之外或未开启时限时返回 `null`。
+
+任务超时会中断 Runtime，`error.is("ERR_TASK_TIMEOUT")` 为 `true`，不会转交 `onError`。它与整个请求的 `timeoutMs`（`ERR_TIMEOUT`）相互独立。WASM 在执行检查点也会检查任务时限；若宿主冻结了时钟（如 workerd 同步执行期间），仍应设置 `maxSteps`。
 
 ## 运行时限制、恢复与错误
 

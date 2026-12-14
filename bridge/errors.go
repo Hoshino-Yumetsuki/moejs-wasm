@@ -70,6 +70,7 @@ var sentinels = [...]struct {
 	{errWireDepth, "bridge", "Error", "ERR_TOO_DEEP"},
 	{eventloop.ErrTerminated, "bridge", "Error", "ERR_LOOP_TERMINATED"},
 	{eventloop.ErrRunning, "bridge", "Error", "ERR_LOOP_RUNNING"},
+	{eventloop.ErrTaskTimeout, "timeout", "Error", "ERR_TASK_TIMEOUT"},
 }
 
 // Payload-rebuilt errors re-encode to their payload verbatim, so a host rethrow is lossless.

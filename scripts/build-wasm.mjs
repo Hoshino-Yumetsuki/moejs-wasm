@@ -219,19 +219,29 @@ func (notify hostPromiseObserver) promiseSettled(_ *Realm, _ Value, _ bool) erro
       "\t\tl.err = l.interruptPending()\n",
       2
     )
+    // Refill before the watchdog branch, whether or not TaskTimeout is enabled.
     source = replaceOnce(
       source,
-      "func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {\n\t_, err := l.rt.CallFunction(fn, this, args...)\n",
-      "func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {\n\tl.rt.Realm().RefillExecutionBudget()\n\t_, err := l.rt.CallFunction(fn, this, args...)\n"
+      "func (l *Loop) call(fn, this moejs.Value, args []moejs.Value) error {\n",
+      "$&\tl.rt.Realm().RefillExecutionBudget()\n"
     )
     source = replaceOnce(
       source,
-      "\t\tif l.fail(task(l.rt)) {\n",
-      "\t\tl.rt.Realm().RefillExecutionBudget()\n\t\tif l.fail(task(l.rt)) {\n"
+      "\t\ttask := batch[i]\n",
+      "\t\tl.rt.Realm().RefillExecutionBudget()\n$&"
     )
     return (
       source +
       `
+// PollTaskTimeout lets a CPU-bound WASM task fire its watchdog without
+// yielding to the JS timer queue. Only the winner of Stop may call onFire;
+// end then joins it through firedDone exactly as for a scheduled timer.
+func (l *Loop) PollTaskTimeout() {
+    if w := l.taskWatch; w != nil && w.active && !time.Now().Before(w.deadline) && w.timer.Stop() {
+        w.onFire()
+    }
+}
+
 // interruptPending is CheckInterrupt without the step the overlay charges there.
 func (l *Loop) interruptPending() error {
     if r := l.rt.Realm(); r.Interrupted() {

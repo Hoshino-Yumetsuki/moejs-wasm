@@ -29,6 +29,9 @@ func (b *bridge) installInterruptPoll() {
 
 // pollInterrupt parks until a posted interrupt is applied; reentrant requests meanwhile are deferred.
 func (b *bridge) pollInterrupt() {
+	if b.pollTaskTimeout != nil {
+		b.pollTaskTimeout()
+	}
 	for hostInterruptSeq()-b.interruptSeen > 0 && !b.closed.Load() {
 		b.parkedPolls++
 		<-b.interruptWake
@@ -56,6 +59,9 @@ func (b *bridge) replayDeferred() {
 
 func (b *bridge) dispatchNested(req *request) {
 	switch req.Op {
+	case "loopTaskContext":
+		b.taskContext(req.ID)
+		return
 	case "clearInterrupt", "loopHold", "loopRelease", "loopPost", "loopRunOnLoop", "promiseResolve", "promiseReject", "promiseSettle", "networkClose", "networkSetContext", "networkCancelContext", "networkCancelParent":
 		b.acceptControl(req)
 		return

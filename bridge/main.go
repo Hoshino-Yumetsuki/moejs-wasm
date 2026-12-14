@@ -81,6 +81,7 @@ type payload struct {
 	MaxDynamicSource   int             `json:"maxDynamicSource"`
 	Locale             string          `json:"locale"`
 	TimeZone           *string         `json:"timeZone"`
+	Clock              wireValue       `json:"clock"`
 	MaxSteps           *int64          `json:"maxSteps"`
 	Network            *networkOptions `json:"network"`
 	WebAPI             *bool           `json:"webAPI"`
@@ -407,7 +408,11 @@ func (b *bridge) dispatch(req *request) {
 				}
 				debug.SetMemoryLimit(*p.GoMemoryLimit)
 			}
-			b.rt = moejs.NewRuntime(moejs.Options{MemoryLimit: p.MemoryLimit, MutableIntrinsics: p.MutableIntrinsics, DisableDynamicCode: p.DisableDynamicCode, MaxDynamicSource: p.MaxDynamicSource, Locale: p.Locale, TimeZone: zone, Importer: b.newImporter(p)})
+			b.rt = moejs.NewRuntime(moejs.Options{
+				MemoryLimit: p.MemoryLimit, MutableIntrinsics: p.MutableIntrinsics,
+				DisableDynamicCode: p.DisableDynamicCode, MaxDynamicSource: p.MaxDynamicSource,
+				Locale: p.Locale, TimeZone: zone, Clock: b.clock(p.Clock), Importer: b.newImporter(p),
+			})
 			b.pendingOps = make(map[int]*pendingOperation)
 			b.initializeValues()
 			b.initializeControl(p)
@@ -434,7 +439,7 @@ func (b *bridge) dispatch(req *request) {
 			})
 			if b.loop != nil {
 				b.implicitStart.Store(true)
-				b.startLoop()
+				return b.startLoop()
 			}
 		default:
 			if b.rt == nil {
@@ -484,6 +489,8 @@ func (b *bridge) dispatch(req *request) {
 				value, err = b.rt.Realm().EvalScript(p.Name, p.Source)
 				valueResult = true
 				return err
+			case "setNow":
+				b.rt.Realm().SetNow(b.clock(p.Clock))
 			case "setGlobal":
 				values, err := b.decodeHeld([]wireValue{p.Value})
 				if err != nil {

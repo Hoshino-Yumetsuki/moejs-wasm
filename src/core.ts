@@ -126,6 +126,12 @@ export interface FunctionOptions extends CompileOptions {
   async?: boolean
   generator?: boolean
 }
+export interface ArrayBufferOptions {
+  /** A key from newArrayBufferDetachKey() prevents guest transfers and unkeyed detachment. */
+  detachKey?: NativeHandle
+  /** Exclude the backing bytes from live measurements only if the host budgets them separately. */
+  externallyAccounted?: boolean
+}
 export interface RuntimeOptions {
   memoryLimit?: number
   mutableIntrinsics?: boolean
@@ -135,6 +141,8 @@ export interface RuntimeOptions {
   locale?: string
   /** Date's local zone, a name time.LoadLocation takes ("" is UTC); omitted means the host's zone. */
   timeZone?: string
+  /** Date and Intl clock: a fixed instant or a host callback returning a Date or Unix milliseconds. */
+  clock?: number | Date | (() => number | Date | Promise<number | Date>)
   timeoutMs?: number
   /** Steps per task; unset means 1,000,000, 0 or a negative value no limit. */
   maxSteps?: number
@@ -235,10 +243,35 @@ const modules = new WeakMap<Module, ModuleData>()
 const scripts = new WeakMap<Script, ScriptData>()
 const hooks = new WeakSet<Hook>()
 
+function clockWire(transport: Transport, clock: RuntimeOptions["clock"]) {
+  if (clock === undefined) return undefined
+  const millis = (time: number | Date) => {
+    const ms = time instanceof Date ? time.getTime() : time
+    if (!Number.isSafeInteger(ms) || Math.abs(ms) > 8_640_000_000_000_000)
+      throw new RangeError("clock must supply a valid Date or integer Unix milliseconds")
+    return ms
+  }
+  return transport.encode(
+    typeof clock === "function"
+      ? defineHostFunction(async () => millis(await clock()))
+      : millis(clock)
+  )
+}
+
 function loopWireOptions(transport: Transport, options: EventLoopOptions | false | undefined) {
   if (options === false) return { disabled: true }
-  const onError = options?.onError
+  const { onError, onStop, taskTimeoutMs = 0 } = options ?? {}
+  if (!Number.isFinite(taskTimeoutMs) || taskTimeoutMs > 2_147_483_647)
+    throw new RangeError("taskTimeoutMs must be finite and at most 2147483647")
   return {
+    taskTimeoutMs,
+    onStop: onStop
+      ? transport.encode(
+          defineHostFunction((error: unknown) =>
+            onStop(error === null ? null : new MoeJSError(error as ErrorPayload, transport))
+          )
+        )
+      : undefined,
     onError: onError
       ? transport.encode(
           defineHostFunction((error: unknown) =>
@@ -672,9 +705,10 @@ export class Engine {
     this.runtimes.add(runtime)
     this.runtimeTransports.add(transport)
     try {
-      const { importer, network, eventLoop, onPromiseRejection, ...runtimeOptions } = options
+      const { importer, network, eventLoop, onPromiseRejection, clock, ...runtimeOptions } = options
       await transport.request("newRuntime", {
         ...runtimeOptions,
+        clock: clockWire(transport, clock),
         maxSteps,
         importer: Boolean(importer),
         importerResolve: Boolean(importer?.resolve),
@@ -785,6 +819,22 @@ export class Runtime {
     return this.transport.control("stackTrace", {
       value: value instanceof Value ? this.transport.encode(value) : undefined
     })
+  }
+  /** Change the Date and Intl clock; omit the argument to restore real time. */
+  async setNow(clock?: RuntimeOptions["clock"]): Promise<void> {
+    await this.transport.request("setNow", { clock: clockWire(this.transport, clock) })
+  }
+  /** Removes even lazy or non-configurable globals. Call before running user code. */
+  deleteGlobal(name: string): Promise<void> {
+    return this.valueOp("valuePure", "DeleteGlobal", { name })
+  }
+  /** Checks own global bindings without running accessors or lazy initializers. */
+  hasGlobal(name: string): Promise<boolean> {
+    return this.valueOp("valuePure", "HasGlobal", { name })
+  }
+  /** Own global names, including pending lazy bindings. */
+  globalNames(): Promise<string[]> {
+    return this.valueOp("valuePure", "GlobalNames")
   }
   async setGlobal(name: string, value: unknown): Promise<void> {
     await this.transport.request("setGlobal", { name, value: this.transport.encode(value) })
@@ -966,15 +1016,31 @@ export class Runtime {
   newRegExp(pattern: string, flags = ""): Promise<Value> {
     return this.valueResult("valueOp", "NewRegExp", this.operands(pattern, flags))
   }
+  /** A runtime-owned key. Keep it until all corresponding buffers have been detached. */
+  newArrayBufferDetachKey(): Promise<NativeHandle> {
+    return this.newDecodeTarget("engine.ArrayBufferDetachKey")
+  }
   /** NewArrayBuffer over a copy of the bytes: they cannot be shared across the boundary. */
-  newArrayBuffer(data: ArrayBuffer | ArrayBufferView): Promise<Value> {
+  newArrayBuffer(
+    data: ArrayBuffer | ArrayBufferView,
+    options?: ArrayBufferOptions
+  ): Promise<Value> {
     const bytes = ArrayBuffer.isView(data)
       ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
       : new Uint8Array(data).slice()
-    return this.fromHost(bytes.buffer)
+    if (!options) return this.fromHost(bytes.buffer)
+    return this.valueResult("valuePure", "NewArrayBufferWithOptions", {
+      value: this.transport.encode(bytes.buffer),
+      detachKey:
+        options.detachKey === undefined ? undefined : this.transport.encode(options.detachKey),
+      externallyAccounted: options.externallyAccounted ?? false
+    })
   }
-  async detachArrayBuffer(buffer: Value): Promise<void> {
-    await this.valueOp("valuePure", "DetachArrayBuffer", this.operands(buffer))
+  async detachArrayBuffer(buffer: Value, key?: NativeHandle): Promise<void> {
+    await this.valueOp("valuePure", "DetachArrayBuffer", {
+      ...this.operands(buffer),
+      detachKey: key === undefined ? undefined : this.transport.encode(key)
+    })
   }
   sameValue(a: unknown, b: unknown): Promise<boolean> {
     return this.valueOp("valueOp", "SameValue", this.operands(a, b))

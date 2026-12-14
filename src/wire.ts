@@ -35,6 +35,7 @@ export type ErrorCode =
   | "ERR_DECODE_TARGET"
   | "ERR_LOOP_TERMINATED"
   | "ERR_LOOP_RUNNING"
+  | "ERR_TASK_TIMEOUT"
 
 export interface ErrorPayload {
   kind: ErrorKind

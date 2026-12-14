@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url"
 import { readFile } from "node:fs/promises"
 import { rolldown } from "rolldown"
-import { Miniflare } from "miniflare"
+import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { expect, it } from "vitest"
 
 it("runs the Cloudflare adapter in workerd without Node compatibility or dynamic code", async () => {
@@ -24,17 +24,19 @@ it("runs the Cloudflare adapter in workerd without Node compatibility or dynamic
   } finally {
     await bundle.close()
   }
-  const mf = new Miniflare({
-    compatibilityDate: "2026-08-06",
-    modules: [
-      { type: "ESModule", path: "worker.mjs", contents: code },
-      {
-        type: "CompiledWasm",
-        path: "moejs.wasm",
-        contents: await readFile(new URL("../lib/moejs.wasm", import.meta.url))
-      }
-    ]
-  })
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      compatibilityDate: "2026-08-06",
+      modules: [
+        { type: "ESModule", path: "worker.mjs", contents: code },
+        {
+          type: "CompiledWasm",
+          path: "moejs.wasm",
+          contents: await readFile(new URL("../lib/moejs.wasm", import.meta.url))
+        }
+      ]
+    })
+  )
   try {
     const response = await mf.dispatchFetch("https://moejs.invalid/")
     expect(response.status).toBe(200)

@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { once } from "node:events"
 import { deflateSync, gzipSync } from "node:zlib"
 import { rolldown } from "rolldown"
-import { Miniflare } from "miniflare"
+import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { expect, it } from "vitest"
 
 it("bridges host fetch and redirect policy in workerd without Node compatibility", async () => {
@@ -45,18 +45,20 @@ it("bridges host fetch and redirect policy in workerd without Node compatibility
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const port = (server.address() as { port: number }).port
-  const mf = new Miniflare({
-    compatibilityDate: "2026-08-06",
-    bindings: { BASE: `http://127.0.0.1:${port}` },
-    modules: [
-      { type: "ESModule", path: "worker.mjs", contents: code },
-      {
-        type: "CompiledWasm",
-        path: "moejs.wasm",
-        contents: await readFile(new URL("../lib/moejs.wasm", import.meta.url))
-      }
-    ]
-  })
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({
+      compatibilityDate: "2026-08-06",
+      bindings: { BASE: `http://127.0.0.1:${port}` },
+      modules: [
+        { type: "ESModule", path: "worker.mjs", contents: code },
+        {
+          type: "CompiledWasm",
+          path: "moejs.wasm",
+          contents: await readFile(new URL("../lib/moejs.wasm", import.meta.url))
+        }
+      ]
+    })
+  )
   try {
     const response = await mf.dispatchFetch("https://moejs.invalid/")
     expect(response.status).toBe(200)

@@ -2,6 +2,7 @@ import { defineHostFunction, type ErrorPayload, type MoeJSError, type WireValue 
 import { Value, type ValueScope } from "./value"
 import type { RequestOptions } from "./transport"
 import type { Runtime } from "./core"
+import type { NativeHandle } from "./native"
 
 export interface EventLoopOptions {
   /** Runs synchronously on the loop, before the next callback. */
@@ -10,6 +11,10 @@ export interface EventLoopOptions {
   onIdle?: () => unknown
   /** Runs before work resumes; a rejection stops the loop without discarding work. */
   onWake?: () => unknown
+  /** Runs before a background loop exits, with null for a normal stop. */
+  onStop?: (error: MoeJSError | null) => unknown
+  /** Deadline per callback or posted task, including its microtasks. Nonpositive disables it. */
+  taskTimeoutMs?: number
   resetMemoryPerTask?: boolean
 }
 
@@ -76,6 +81,12 @@ export class EventLoop {
   }
   interrupt(reason?: unknown): Promise<void> {
     return this.scope.control("interrupt", { interruptError: this.scope.interruptPayload(reason) })
+  }
+  /** The current task's Go context.Context, only inside a timed loop callback. */
+  async taskContext(): Promise<NativeHandle | null> {
+    return this.scope.decode(
+      await this.scope.control<WireValue>("loopTaskContext")
+    ) as NativeHandle | null
   }
   /** Keeps run() alive until the returned idempotent release function is called. */
   async hold(): Promise<(task?: LoopTask) => Promise<void>> {

@@ -34,15 +34,17 @@ type valueState struct {
 	valueSent map[int]int
 }
 type valuePayload struct {
-	ThisValue wireValue `json:"thisValue"`
-	Key       string    `json:"key"`
-	JSON      string    `json:"json"`
-	Prefix    string    `json:"prefix"`
-	Strict    bool      `json:"strict"`
-	Raw       bool      `json:"raw"`
-	MaxBytes  int       `json:"maxBytes"`
-	MaxNodes  int       `json:"maxNodes"`
-	Count     int       `json:"count"`
+	ThisValue           wireValue `json:"thisValue"`
+	Key                 string    `json:"key"`
+	JSON                string    `json:"json"`
+	Prefix              string    `json:"prefix"`
+	Strict              bool      `json:"strict"`
+	Raw                 bool      `json:"raw"`
+	MaxBytes            int       `json:"maxBytes"`
+	MaxNodes            int       `json:"maxNodes"`
+	Count               int       `json:"count"`
+	DetachKey           wireValue `json:"detachKey"`
+	ExternallyAccounted bool      `json:"externallyAccounted"`
 	// Flat (id, count) pairs, and the script and module ids the host dropped.
 	ReleaseValues  []int `json:"releaseValues"`
 	ReleaseNatives []int `json:"releaseNatives"`

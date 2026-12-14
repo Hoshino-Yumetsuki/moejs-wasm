@@ -231,6 +231,13 @@ func (b *bridge) valuePure(p *payload) (operationResult, error) {
 		return rawValue(engine.ObjectValue(r.NewArrayLen(n))), nil
 	case "Global":
 		return rawValue(engine.ObjectValue(r.Global)), nil
+	case "DeleteGlobal":
+		r.DeleteGlobal(p.Name)
+		return operationResult{}, nil
+	case "HasGlobal":
+		return operationResult{data: r.HasGlobal(p.Name)}, nil
+	case "GlobalNames":
+		return operationResult{data: r.GlobalNames()}, nil
 	case "Intrinsic":
 		o, err := intrinsic(r, p.Name)
 		if err != nil {
@@ -247,11 +254,37 @@ func (b *bridge) valuePure(p *payload) (operationResult, error) {
 			return operationResult{}, nil
 		}
 		return b.leaf(engine.BigIntValue(n)), nil
-	case "DetachArrayBuffer":
-		if len(args) == 0 {
-			return operationResult{}, wireError("DetachArrayBuffer requires a value")
+	case "NewArrayBufferWithOptions", "DetachArrayBuffer":
+		var key *engine.ArrayBufferDetachKey
+		if p.DetachKey.T != "" {
+			if p.DetachKey.T != "native" {
+				return operationResult{}, wireError("expected an ArrayBufferDetachKey handle")
+			}
+			v, err := b.nativeValue(p.DetachKey.ID)
+			if err != nil {
+				return operationResult{}, err
+			}
+			var ok bool
+			if key, ok = v.Interface().(*engine.ArrayBufferDetachKey); !ok || key == nil {
+				return operationResult{}, wireError("expected an ArrayBufferDetachKey handle")
+			}
 		}
-		return operationResult{}, r.DetachArrayBuffer(args[0])
+		if p.Method == "DetachArrayBuffer" {
+			if len(args) == 0 {
+				return operationResult{}, wireError("DetachArrayBuffer requires a value")
+			}
+			return operationResult{}, r.DetachArrayBufferWithKey(args[0], key)
+		}
+		w, err := b.expandWire(p.Value)
+		if err != nil {
+			return operationResult{}, err
+		}
+		data, err := wireBytes(w)
+		if err != nil {
+			return operationResult{}, err
+		}
+		o, err := r.NewArrayBufferWithOptions(data, engine.ArrayBufferOptions{DetachKey: key, ExternallyAccounted: p.ExternallyAccounted})
+		return b.optionalObject(o), err
 	}
 	if p.Value.T == "" {
 		return operationResult{}, wireError(p.Method + " requires a value")

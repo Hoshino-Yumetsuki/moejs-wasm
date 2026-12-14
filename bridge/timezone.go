@@ -9,6 +9,33 @@ import (
 	"time"
 )
 
+// A fixed clock stays in WASM. Dynamic clocks return Unix milliseconds;
+// the guest clock never drives timers or execution deadlines.
+func (b *bridge) clock(w wireValue) func() time.Time {
+	switch v := w.V.(type) {
+	case float64:
+		now := time.UnixMilli(int64(v))
+		return func() time.Time { return now }
+	case *hostCallback:
+		return func() time.Time {
+			reply, err := b.callHost(v.id, []wireValue{}, wireValue{T: "undefined"})
+			if ms, ok := reply.V.(float64); ok && err == nil {
+				return time.UnixMilli(int64(ms))
+			}
+			// Clock cannot return an error. Stop the guest rather than silently
+			// falling back to the real clock or replacing an existing interrupt.
+			if !b.rt.Realm().Interrupted() {
+				if err == nil {
+					err = wireError("invalid clock result")
+				}
+				b.rt.Interrupt(err)
+			}
+			return time.Time{}
+		}
+	}
+	return nil
+}
+
 // initLocalZone gives time.Local the host zone's rules, as initLocal does for $TZ on unix.
 func initLocalZone(global js.Value) {
 	name := global.Get("__moeTimeZone")

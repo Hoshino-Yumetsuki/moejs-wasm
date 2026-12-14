@@ -61,7 +61,7 @@ func (b *bridge) callHost(callbackID int, args []wireValue, this wireValue) (wir
 	defer b.syncHostActive.Add(-1)
 	b.postHostCall(id, callbackID, args, this)
 	b.replayDeferred()
-	reply := <-ch
+	reply := waitForReply(b, ch)
 	b.awaitNested(depth)
 	if reply.Error != nil {
 		return wireValue{}, b.hostError(reply.Error)

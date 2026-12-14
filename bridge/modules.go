@@ -194,7 +194,7 @@ func (b *bridge) requestModule(kind string, referrer any, specifier string, meta
 	defer b.syncHostActive.Add(-1)
 	b.post(message)
 	b.replayDeferred()
-	reply := <-ch
+	reply := waitForReply(b, ch)
 	b.awaitNested(depth)
 	if reply.failure != nil {
 		return reply, reply.failure

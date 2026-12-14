@@ -12,6 +12,8 @@ type loopOptions struct {
 	OnError            wireValue `json:"onError"`
 	OnIdle             wireValue `json:"onIdle"`
 	OnWake             wireValue `json:"onWake"`
+	OnStop             wireValue `json:"onStop"`
+	TaskTimeoutMs      float64   `json:"taskTimeoutMs"`
 	ResetMemoryPerTask bool      `json:"resetMemoryPerTask"`
 }
 
@@ -203,7 +205,7 @@ func (b *bridge) acceptControl(req *request) bool {
 			err = eventloop.ErrTerminated
 			break
 		}
-		b.beginLoop(true, 0, nil, nil)
+		err = b.startLoop()
 	case "loopRun":
 		if !b.loopStopped.Load() && !b.implicitStart.Load() {
 			b.respond(req.ID, nil, eventloop.ErrRunning)
@@ -211,10 +213,6 @@ func (b *bridge) acceptControl(req *request) bool {
 		}
 		b.implicitStart.Store(false)
 		b.waitLoop()
-		if b.releaseLoop != nil {
-			b.releaseLoop(nil)
-			b.releaseLoop = nil
-		}
 		if !b.loop.RunOnLoop(nil) {
 			b.respond(req.ID, nil, eventloop.ErrTerminated)
 			return true
@@ -241,7 +239,7 @@ func (b *bridge) acceptControl(req *request) bool {
 				return e
 			}
 		}
-		b.beginLoop(false, req.ID, fn, &fnFailed)
+		b.runLoop(req.ID, fn, &fnFailed)
 		return true
 	case "loopStop":
 		err = b.loop.Stop()
@@ -254,10 +252,6 @@ func (b *bridge) acceptControl(req *request) bool {
 		b.loop.Terminate()
 		if b.loopDone != nil {
 			<-b.loopDone
-		}
-		if b.releaseLoop != nil {
-			b.releaseLoop(nil)
-			b.releaseLoop = nil
 		}
 		clear(b.holds)
 		clear(b.promises)

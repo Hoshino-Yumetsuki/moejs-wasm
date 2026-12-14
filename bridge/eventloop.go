@@ -3,9 +3,11 @@
 package main
 
 import (
+	"reflect"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/eventloop"
@@ -19,11 +21,11 @@ type loopState struct {
 	closed      atomic.Bool
 	loopStopped atomic.Bool
 	// implicitStart is the run newRuntime started, which the first start or run takes over.
-	implicitStart atomic.Bool
-	loop          *eventloop.Loop
-	webAPI        *webapi.API
-	releaseLoop   func(func(*moejs.Runtime))
-	loopDone      chan struct{}
+	implicitStart   atomic.Bool
+	loop            *eventloop.Loop
+	webAPI          *webapi.API
+	loopDone        chan struct{}
+	pollTaskTimeout func()
 }
 
 func (b *bridge) accept(raw []byte) {
@@ -47,6 +49,11 @@ func (b *bridge) accept(raw []byte) {
 		return
 	}
 	if b.acceptNested(req) {
+		return
+	}
+	if req.Op == "loopTaskContext" {
+		// Never enqueue the query: that would create a task with its own deadline.
+		b.respond(req.ID, wireValue{T: "null"}, nil)
 		return
 	}
 	if req.Op == "interrupt" {
@@ -86,10 +93,15 @@ func (b *bridge) accept(raw []byte) {
 
 func (b *bridge) initializeLoop(o *loopOptions) error {
 	opts := eventloop.Options{}
+	var onStop *hostCallback
 	if o != nil {
 		opts.ResetMemoryPerTask = o.ResetMemoryPerTask
+		if o.TaskTimeoutMs > 0 {
+			opts.TaskTimeout = max(1, time.Duration(o.TaskTimeoutMs*float64(time.Millisecond)))
+		}
+		onStop, _ = o.OnStop.V.(*hostCallback)
 		if cb, ok := o.OnError.V.(*hostCallback); ok {
-			opts.OnError = b.loopErrorHandler(cb)
+			opts.OnError = func(err error) { b.notifyLoop(cb, err) }
 		}
 		if cb, ok := o.OnIdle.V.(*hostCallback); ok {
 			opts.OnIdle = func() {
@@ -103,31 +115,59 @@ func (b *bridge) initializeLoop(o *loopOptions) error {
 			}
 		}
 	}
+	opts.OnStop = func(err error) {
+		b.loopStopped.Store(true)
+		b.implicitStart.Store(false)
+		if !b.closed.Load() {
+			if onStop != nil {
+				b.notifyLoop(onStop, err)
+			}
+			if err != nil {
+				b.loopFailed(err)
+			}
+		}
+		// OnStop runs before ReleaseScratch and exit. Join off the loop so the
+		// next request cannot touch the realm until both have finished.
+		go func() {
+			b.loop.Stop()
+			close(b.loopDone)
+		}()
+	}
 	loop, err := eventloop.New(b.rt, opts)
 	if err != nil {
 		return err
 	}
-	b.loop, b.loopDone, b.releaseLoop = loop, nil, nil
+	b.loop, b.loopDone = loop, nil
+	b.pollTaskTimeout = nil
+	if opts.TaskTimeout > 0 {
+		b.pollTaskTimeout = any(loop).(interface{ PollTaskTimeout() }).PollTaskTimeout
+	}
 	b.loopStopped.Store(true)
 	b.implicitStart.Store(false)
 	return nil
 }
 
-// loopErrorHandler is Options.OnError, synchronous on the loop; its values live while the host keeps them.
-func (b *bridge) loopErrorHandler(cb *hostCallback) func(error) {
-	return func(err error) {
-		_, _ = b.callHost(cb.id, []wireValue{{T: "loopError", V: b.errorPayload(err)}}, wireValue{T: "undefined"})
+// Both hooks run synchronously on the loop, with live guest error values.
+func (b *bridge) notifyLoop(cb *hostCallback, err error) {
+	arg := wireValue{T: "null"}
+	if err != nil {
+		arg = wireValue{T: "loopError", V: b.errorPayload(err)}
 	}
+	_, _ = b.callHost(cb.id, []wireValue{arg}, wireValue{T: "undefined"})
 }
 
-// A background hold gives Start its native wait-while-idle semantics, but is
-// released for explicit Run, whose result is delivered only when it goes idle.
-func (b *bridge) startLoop() { b.beginLoop(true, 0, nil, nil) }
-
-func (b *bridge) beginLoop(background bool, id int, fn func(*moejs.Runtime) error, fnFailed *bool) {
-	if background && b.releaseLoop == nil {
-		b.releaseLoop = b.loop.Hold()
+func (b *bridge) startLoop() error {
+	b.loopDone = make(chan struct{})
+	b.loopStopped.Store(false)
+	if err := b.loop.Start(); err != nil {
+		b.loopStopped.Store(true)
+		close(b.loopDone)
+		return err
 	}
+	return nil
+}
+
+func (b *bridge) runLoop(id int, fn func(*moejs.Runtime) error, fnFailed *bool) {
 	b.loopStopped.Store(false)
 	done := make(chan struct{})
 	b.loopDone = done
@@ -138,22 +178,49 @@ func (b *bridge) beginLoop(background bool, id int, fn func(*moejs.Runtime) erro
 				err = &moejs.InternalError{Value: value, Stack: debug.Stack()}
 			}
 			b.loopStopped.Store(true)
-			if background {
-				b.implicitStart.Store(false)
-			}
 			if !b.closed.Load() {
 				// A fn error is Run's result, not a loop failure.
-				if err != nil && (fnFailed == nil || !*fnFailed) {
+				if err != nil && !*fnFailed {
 					b.loopFailed(err)
 				}
-				if id != 0 {
-					b.respond(id, nil, err)
-				}
+				b.respond(id, nil, err)
 			}
 			close(done)
 		}()
 		err = b.loop.Run(fn)
 	}()
+}
+
+func (b *bridge) taskContext(id int) {
+	if b.loop != nil {
+		if ctx := b.loop.TaskContext(); ctx != nil {
+			value, err := b.encodeNative(reflect.ValueOf(ctx))
+			b.respond(id, value, err)
+			return
+		}
+	}
+	b.respond(id, wireValue{T: "null"}, nil)
+}
+
+// A timed-out task can be parked waiting for a synchronous host call or
+// importer. Interrupting the interpreter alone cannot wake these waits.
+func waitForReply[T any](b *bridge, ch <-chan T) T {
+	if b.pollTaskTimeout != nil {
+		if ctx := b.loop.TaskContext(); ctx != nil {
+			select {
+			case reply := <-ch:
+				return reply
+			case <-ctx.Done():
+				err := &moejs.InterruptedError{Value: eventloop.ErrTaskTimeout}
+				payload := b.errorPayload(err)
+				buf := appendValue(newFrame(eventFrame, 0), frameField, "kind", "taskTimeout")
+				b.post(appendValue(buf, frameField, "error", payload))
+				b.interruptModules(err)
+				b.closeHostCalls(payload)
+			}
+		}
+	}
+	return <-ch
 }
 
 func (b *bridge) loopFailed(err error) {
@@ -182,10 +249,6 @@ func (b *bridge) closeRuntime(id int) {
 	b.control.Lock()
 	defer b.control.Unlock()
 	b.closeWebAPI()
-	if b.releaseLoop != nil {
-		b.releaseLoop(nil)
-		b.releaseLoop = nil
-	}
 	if b.loop != nil {
 		b.loop.Terminate()
 		if b.loopDone != nil {

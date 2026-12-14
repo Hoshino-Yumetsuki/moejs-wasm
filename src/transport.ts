@@ -272,6 +272,8 @@ export class Transport {
       case "event":
         if (message.kind === "held") for (const id of message.ids ?? []) this.held.add(id)
         else if (message.kind === "released") this.releaseCallbacks(message.ids ?? [])
+        else if (message.kind === "taskTimeout" && message.error)
+          this.cancelCallbacks(new MoeJSError(message.error, this))
         break
       case "response": {
         const pending = this.finish(message.id)
